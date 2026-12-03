@@ -1,6 +1,5 @@
 import hashlib
 import hmac
-import os
 import secrets
 import datetime as dt
 
@@ -43,5 +42,5 @@ def decode_access_token(token: str) -> int | None:
         return None
 
 
-def create_reset_token() -> str:
-    return secrets.token_urlsafe(32)
+def generate_otp() -> str:
+    return secrets.token_hex(5).upper()  # 10-character alphanumeric

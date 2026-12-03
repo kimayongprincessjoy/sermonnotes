@@ -24,6 +24,14 @@ JWT_SECRET = os.getenv("JWT_SECRET", "dev-secret-change-me-in-production")
 JWT_ALGORITHM = "HS256"
 JWT_EXPIRE_HOURS = int(os.getenv("JWT_EXPIRE_HOURS", "72"))
 
+# Email settings for password reset (Gmail)
+SMTP_HOST = os.getenv("SMTP_HOST", "smtp.gmail.com")
+SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
+SMTP_USER = os.getenv("SMTP_USER", "")
+SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
+EMAIL_FROM = os.getenv("EMAIL_FROM", SMTP_USER or "noreply@sermonnotes.com")
+FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:5174")
+
 # Speech-to-text providers (optional). If none configured, the server STT
 # endpoint returns 501 and the frontend falls back to the browser Web Speech API.
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")

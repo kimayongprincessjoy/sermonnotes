@@ -159,12 +159,15 @@ class FavoriteVerse(Base):
     __table_args__ = (UniqueConstraint("user_id", "book", "chapter", "verse", name="uq_fav_verse"),)
 
 
-class PasswordResetToken(Base):
-    __tablename__ = "password_reset_tokens"
+class OtpToken(Base):
+    __tablename__ = "otp_tokens"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
-    token: Mapped[str] = mapped_column(String(200), unique=True)
+    email: Mapped[str] = mapped_column(String(320), index=True)
+    code: Mapped[str] = mapped_column(String(10))
     expires_at: Mapped[dt.datetime] = mapped_column(DateTime)
     used: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow)
+
+    __table_args__ = (UniqueConstraint("email", "code", "used", name="uq_otp_unused"),)

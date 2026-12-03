@@ -32,7 +32,8 @@ class ForgotPasswordIn(BaseModel):
 
 
 class ResetPasswordIn(BaseModel):
-    token: str
+    email: EmailStr
+    otp: str = Field(min_length=10, max_length=10)
     new_password: str = Field(min_length=8, max_length=200)
 
 

@@ -5,20 +5,21 @@ from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..deps import get_current_user
-from ..models import PasswordResetToken, User, UserSettings
+from ..models import OtpToken, User, UserSettings
 from ..schemas import (
     ChangePasswordIn, ForgotPasswordIn, LoginIn, MessageOut, RegisterIn,
     ResetPasswordIn, TokenOut, UserOut,
 )
 from ..security import (
-    create_access_token, create_reset_token, hash_password, verify_password,
+    create_access_token, generate_otp, hash_password, verify_password,
 )
+from ..services import email as email_service
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
 def _token_response(user: User) -> TokenOut:
-    return TokenOut(access_token=create_access_token(user.id), user=UserOut.model_validate(user))
+    return TokenOut(access_token=create_access_token(user.id), token_type="bearer", user=UserOut.model_validate(user))
 
 
 @router.post("/register", response_model=TokenOut, status_code=201)
@@ -39,7 +40,7 @@ def register(body: RegisterIn, db: Session = Depends(get_db)):
 def login(body: LoginIn, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.email == body.email.lower()).first()
     if user is None or not verify_password(body.password, user.password_hash):
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid email or password")
+        raise HTTPException(401, "Invalid email or password")
     return _token_response(user)
 
 
@@ -49,45 +50,70 @@ def me(user: User = Depends(get_current_user)):
 
 
 @router.post("/change-password", response_model=MessageOut)
-def change_password(body: ChangePasswordIn, db: Session = Depends(get_db),
-                    user: User = Depends(get_current_user)):
+def change_password(body: ChangePasswordIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     if not verify_password(body.current_password, user.password_hash):
         raise HTTPException(400, "Current password is incorrect")
     user.password_hash = hash_password(body.new_password)
     db.commit()
-    return MessageOut(detail="Password updated")
+    return MessageOut(detail="Password changed successfully")
 
 
 @router.post("/forgot-password", response_model=MessageOut)
-def forgot_password(body: ForgotPasswordIn, db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.email == body.email.lower()).first()
+async def forgot_password(body: ForgotPasswordIn, db: Session = Depends(get_db)):
+    email = body.email.lower()
+    user = db.query(User).filter(User.email == email).first()
     if user:
-        token = create_reset_token()
-        db.add(PasswordResetToken(
-            user_id=user.id, token=token,
-            expires_at=dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1),
-        ))
+        # Invalidate any unused OTPs for this email
+        db.query(OtpToken).filter(OtpToken.email == email, OtpToken.used == False).update({"used": True})
+        code = generate_otp()
+        expires = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=10)
+        db.add(OtpToken(user_id=user.id, email=email, code=code, expires_at=expires))
         db.commit()
-        # No email service is configured; in development the token is logged.
-        # Wire an email provider here for production.
-        print(f"[password-reset] user_id={user.id} token={token}")
+        await email_service.send_otp_email(email, code)
     # Always return success to avoid email enumeration
-    return MessageOut(detail="If an account exists for that email, a reset link has been sent.")
+    return MessageOut(detail="If an account exists for that email, an OTP has been sent.")
 
 
 @router.post("/reset-password", response_model=MessageOut)
 def reset_password(body: ResetPasswordIn, db: Session = Depends(get_db)):
-    record = db.query(PasswordResetToken).filter(
-        PasswordResetToken.token == body.token,
-        PasswordResetToken.used == False,  # noqa: E712
-    ).first()
+    email = body.email.lower()
     now = dt.datetime.now(dt.timezone.utc)
-    if record is None or record.expires_at.replace(tzinfo=dt.timezone.utc) < now:
-        raise HTTPException(400, "Invalid or expired reset token")
-    user = db.get(User, record.user_id)
+    token = db.query(OtpToken).filter(
+        OtpToken.email == email,
+        OtpToken.code == body.otp.upper(),
+        OtpToken.used == False,
+    ).first()
+    if not token:
+        raise HTTPException(400, "Invalid or expired OTP")
+    if token.expires_at.replace(tzinfo=dt.timezone.utc) < now:
+        raise HTTPException(400, "OTP has expired")
+    user = db.get(User, token.user_id)
     if user is None:
-        raise HTTPException(400, "Invalid reset token")
+        raise HTTPException(400, "Invalid OTP")
     user.password_hash = hash_password(body.new_password)
-    record.used = True
+    token.used = True
     db.commit()
     return MessageOut(detail="Password has been reset. You can now log in.")
+
+
+@router.delete("/account", status_code=204)
+def delete_account(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    import os
+    from ..config import AUDIO_DIR
+
+    # Delete user's audio files
+    user_audio_dir = AUDIO_DIR / str(user.id)
+    if user_audio_dir.exists():
+        for f in user_audio_dir.iterdir():
+            try:
+                os.remove(f)
+            except OSError:
+                pass
+        try:
+            user_audio_dir.rmdir()
+        except OSError:
+            pass
+
+    # Delete user (cascade will delete related records)
+    db.delete(user)
+    db.commit()
